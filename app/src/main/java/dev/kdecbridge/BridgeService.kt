@@ -20,6 +20,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -40,13 +41,24 @@ class BridgeService : Service() {
     companion object {
         const val ACTION_START = "dev.kdecbridge.START"
         const val ACTION_STOP = "dev.kdecbridge.STOP"
-        private const val CHANNEL_ID = "kdec_bridge_quiet"
+        /** Self-test: report a network change as if the phone had changed networks. */
+        const val ACTION_SELFTEST_NET = "dev.kdecbridge.SELFTEST_NET"
+        /** Restart the tailnet node inside the app (self-test). */
+        const val ACTION_RESTART_TSNET = "dev.kdecbridge.RESTART_TSNET"
+        /** What started the service, for the event log. */
+        const val EXTRA_SOURCE = "source"
+        /** Channel of the status notification; the app links to its settings
+         *  so that it can be hidden. */
+        const val CHANNEL_ID = "kdec_bridge_quiet"
         private const val NOTIF_ID = 1
         private const val LOG_LIMIT = 60
 
         /** Longest wait while connected. Link changes wake the injector
          *  sooner; this bounds the heartbeat interval. */
         private const val IDLE_WAIT_MS = 120_000L
+
+        /** Interval between key expiry checks. */
+        private const val EXPIRY_CHECK_MS = 6 * 3_600_000L
 
         /** Minimum interval between identity discovery attempts. */
         private const val DISCOVERY_RETRY_MS = 60_000L
@@ -66,6 +78,10 @@ class BridgeService : Service() {
         @Volatile var activePort = 0
             private set
 
+        /** Why the last health check failed, or "" if it passed. */
+        @Volatile var healthReason = ""
+            private set
+
         private val logLines = ArrayDeque<String>()
         @Volatile var onLog: (() -> Unit)? = null
 
@@ -81,8 +97,18 @@ class BridgeService : Service() {
 
         fun recentLog(): List<String> = synchronized(logLines) { logLines.toList() }
 
-        fun start(ctx: Context) {
-            ctx.startForegroundService(Intent(ctx, BridgeService::class.java).setAction(ACTION_START))
+        /** [source] names what started the bridge, for the event log. */
+        fun start(ctx: Context, source: String = "app") {
+            ctx.startForegroundService(Intent(ctx, BridgeService::class.java)
+                .setAction(ACTION_START).putExtra(EXTRA_SOURCE, source))
+        }
+
+        /** Opens or closes the status page to match the settings. */
+        fun applyStatusPage(ctx: Context) {
+            val cfg = Config(ctx)
+            val on = cfg.statusPage && cfg.mode == Config.MODE_TSNET
+            runCatching { Tsbridge.setStatusPage(on, if (on) StatusReport(ctx) else null) }
+                .onFailure { log("status page: not available - ${it.message}") }
         }
 
         fun stop(ctx: Context) {
@@ -111,6 +137,10 @@ class BridgeService : Service() {
      *  otherwise Tsbridge.start() would still see the old server and return. */
     @Volatile private var pendingStop: Thread? = null
 
+    private val health = HealthPolicy()
+    private val gaps = GapDetector()
+    @Volatile private var lastExpiryCheck = 0L
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -131,15 +161,26 @@ class BridgeService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        when (intent?.action) {
+            ACTION_SELFTEST_NET -> {
+                if (alive) onNetworkEvent(always = true)
+                return START_STICKY
+            }
+            ACTION_RESTART_TSNET -> {
+                if (alive) restartTsnet("self-test")
+                return START_STICKY
+            }
+        }
         cfg = Config(this)
         startForegroundNotification("starting…")
-        startBridge()
+        // A sticky restart after the process was killed comes without an intent.
+        startBridge(intent?.getStringExtra(EXTRA_SOURCE) ?: if (intent == null) "Android (sticky restart)" else "app")
         return START_STICKY
     }
 
     // ---- bring-up -----------------------------------------------------------
 
-    private fun startBridge() {
+    private fun startBridge(source: String) {
         if (alive) return
         val host = cfg.host
         if (host.isBlank()) {
@@ -153,7 +194,9 @@ class BridgeService : Service() {
         cfg.cleanStop = false
         cfg.startedAt = System.currentTimeMillis()
         cfg.lastHeartbeat = System.currentTimeMillis()
-        log("service started (mode=${cfg.mode}, target=$host)")
+        log("service started by $source (mode=${cfg.mode}, target=$host)")
+        SelfTest.afterStart(cfg, source)
+        Tiles.refresh(this)
         Watchdog.schedule(this)
         Attention.cancel(this, Attention.BRIDGE)
         registerNetworkCallback()
@@ -161,6 +204,7 @@ class BridgeService : Service() {
         // Before the transport starts, so that tsnet opens the ADB listener
         // together with the others.
         AdbKeeper.applyForward(cfg)
+        applyStatusPage(this)
         registerAdbWatchers()
         AdbKeeper.check(this, "service started")
 
@@ -242,6 +286,9 @@ class BridgeService : Service() {
                     )
                     if (!alive) { runCatching { Tsbridge.stop() }; return@Thread }
                     tsnetUp = true
+                    health.restarted(System.currentTimeMillis())
+                    healthReason = ""
+                    lastExpiryCheck = 0L
                     Attention.cancel(this, Attention.BRIDGE)
                     activePort = Tsbridge.controlPort().toInt()
                     if (cfg.authKey.isNotBlank()) {
@@ -336,15 +383,84 @@ class BridgeService : Service() {
                 wasConnected = connected
                 cfg.lastHeartbeat = System.currentTimeMillis()
                 AdbKeeper.periodic(this)
+                checkTailnet()
 
                 // Connected: nothing to poll. PortProxy and the tsnet
                 // LinkWatcher call wakeInjector() when the link drops; the
                 // long wait only bounds the heartbeat. Disconnected: retry
                 // every intervalSec.
                 val waitMs = if (connected) IDLE_WAIT_MS else cfg.intervalSec * 1000L
+                gaps.pass(SystemClock.elapsedRealtime(), SystemClock.uptimeMillis(), waitMs)?.let { log(it) }
                 synchronized(linkLock) { runCatching { linkLock.wait(waitMs) } }
             }
         }, "injector").also { it.start() }
+    }
+
+    /**
+     * Health and key expiry checks of the tailnet node, on every pass of the
+     * injection loop. A node that keeps failing is restarted; see [HealthPolicy].
+     */
+    private fun checkTailnet() {
+        if (cfg.mode != Config.MODE_TSNET || !tsnetUp) return
+        val now = System.currentTimeMillis()
+        val reason = runCatching { Tsbridge.health() }.getOrElse { "health check failed: ${it.message}" }
+        val restart = health.record(reason, now)
+        // A single failed check is normal right after start, while the relay
+        // connection is set up. Report a problem from the second one.
+        val shown = if (reason.isNotEmpty() && (health.failures >= 2 || restart)) reason else ""
+        if (shown != healthReason) {
+            if (shown.isEmpty()) log("tailnet: healthy again") else log("tailnet: unhealthy - $shown")
+        }
+        healthReason = shown
+        if (restart) {
+            restartTsnet("unhealthy for several minutes: $reason")
+            return
+        }
+        if (now - lastExpiryCheck >= EXPIRY_CHECK_MS) {
+            lastExpiryCheck = now
+            checkKeyExpiry(now)
+        }
+    }
+
+    private fun checkKeyExpiry(now: Long) {
+        val exp = runCatching { Tsbridge.keyExpiry() * 1000L }.getOrDefault(0L)
+        if (exp != cfg.keyExpiry) {
+            cfg.keyExpiry = exp
+            log("tailnet: key expiry " + StatusReport.expiryText(exp, now))
+        }
+        if (cfg.expiryWarnedFor != exp) {
+            // A new key, for example after re-authentication: warn afresh.
+            cfg.expiryWarnedFor = exp
+            cfg.expiryWarnedStage = KeyExpiryPolicy.NONE
+            Attention.cancel(this, Attention.EXPIRY)
+        }
+        val stage = KeyExpiryPolicy.stage(exp, now)
+        if (!KeyExpiryPolicy.shouldWarn(stage, cfg.expiryWarnedStage)) return
+        cfg.expiryWarnedStage = stage
+        val text = if (stage == KeyExpiryPolicy.EXPIRED) {
+            "The bridge's tailnet key has expired. Re-authenticate it in the app, or disable key expiry " +
+                "for this device in the Tailscale admin console."
+        } else {
+            "The bridge's tailnet key expires on ${EventLog.dateOf(exp)}, in " +
+                "${KeyExpiryPolicy.daysLeft(exp, now)} days. Disable key expiry for this device in the " +
+                "Tailscale admin console, or re-authenticate it in the app after it expires."
+        }
+        log("tailnet: key expiry warning shown")
+        Attention.show(this, Attention.EXPIRY, "Tailnet key expires soon", text)
+    }
+
+    /**
+     * Restarts the tailnet node inside the app. The node's state on disk is
+     * kept, so it comes back as the same device without a login.
+     */
+    private fun restartTsnet(why: String) {
+        if (!alive || cfg.mode != Config.MODE_TSNET) return
+        log("tailnet: restarting node - $why")
+        health.restarted(System.currentTimeMillis())
+        tsnetUp = false
+        activePort = 0
+        pendingStop = Thread({ runCatching { Tsbridge.stop() } }, "tsnet-stop").also { it.start() }
+        startTsnet(cfg.host)
     }
 
     /** True while KDE Connect has a live link through the bridge. */
@@ -465,6 +581,7 @@ class BridgeService : Service() {
         if (requested) {
             cfg.enabled = false
             cfg.cleanStop = true
+            main.post { Tiles.refresh(this) }
             Watchdog.cancel(this)
             Attention.cancel(this, Attention.BRIDGE)
         }
@@ -501,7 +618,9 @@ class BridgeService : Service() {
             tsnetUp = false
             pendingStop = Thread({ runCatching { Tsbridge.stop() } }, "tsnet-stop").also { it.start() }
         }
+        healthReason = ""
         log("bridge stopped")
+        Tiles.refresh(this)
     }
 
     override fun onDestroy() {

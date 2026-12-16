@@ -37,6 +37,7 @@ class MainActivity : Activity() {
     private lateinit var payloadOffsetField: EditText
     private lateinit var payloadBox: CheckBox
     private lateinit var keepKeysBox: CheckBox
+    private lateinit var statusPageBox: CheckBox
     private lateinit var toggle: Button
     private lateinit var banner: TextView
     private lateinit var status: TextView
@@ -163,6 +164,36 @@ class MainActivity : Activity() {
             setOnClickListener { requestBatteryExemption() }
         })
 
+        root.addView(Button(this).apply {
+            text = "Hide status notification"
+            setOnClickListener { openStatusChannelSettings() }
+        })
+        root.addView(TextView(this).apply {
+            text = "Opens the setting of the \"Bridge status\" notification. Turn it off there: the " +
+                   "bridge keeps running and is listed under Active apps in Quick Settings. Problems " +
+                   "that need you still notify. The KDEC Bridge tiles in Quick Settings start and stop " +
+                   "the bridge and TCP ADB."
+            textSize = 12f
+            setPadding(0, 0, 0, 8)
+        })
+
+        statusPageBox = CheckBox(this).apply {
+            text = "Status page for the computer (tailnet port ${tsbridge.Tsbridge.StatusPagePort})"
+            isChecked = cfg.statusPage
+            setOnCheckedChangeListener { _, checked ->
+                cfg.statusPage = checked
+                if (BridgeService.isRunning) BridgeService.applyStatusPage(this@MainActivity)
+            }
+        }
+        root.addView(statusPageBox)
+        root.addView(TextView(this).apply {
+            text = "Read-only page with the bridge's state and the last ${StatusReport.LOG_LINES} log " +
+                   "lines. Only the computer set above can open it, at http://<this phone's tailnet " +
+                   "name>:${tsbridge.Tsbridge.StatusPagePort}/ (or /json). Tailscale mode only."
+            textSize = 12f
+            setPadding(0, 0, 0, 8)
+        })
+
         root.addView(TextView(this).apply {
             text = "ADB for scrcpy"
             textSize = 16f
@@ -213,6 +244,39 @@ class MainActivity : Activity() {
             }
         })
 
+        root.addView(TextView(this).apply {
+            text = "Self-test"
+            textSize = 16f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, 36, 0, 4)
+        })
+        root.addView(TextView(this).apply {
+            text = "Runs a recovery path of the running bridge and writes the result, with timings, " +
+                   "to the event log. Simulate kill closes the app; Android starts the bridge again by itself."
+            textSize = 12f
+            setPadding(0, 0, 0, 8)
+        })
+        root.addView(Button(this).apply {
+            text = "Simulate network change"
+            setOnClickListener { SelfTest.networkChange(this@MainActivity) }
+        })
+        root.addView(Button(this).apply {
+            text = "Restart tailnet node"
+            setOnClickListener { SelfTest.tailnetRestart(this@MainActivity) }
+        })
+        root.addView(Button(this).apply {
+            text = "Simulate kill"
+            setOnClickListener {
+                if (!BridgeService.isRunning) { toast("Start the bridge first"); return@setOnClickListener }
+                AlertDialog.Builder(this@MainActivity)
+                    .setMessage("End the app's process now? The result appears in the event log " +
+                        "when the bridge is running again.")
+                    .setPositiveButton("End process") { _, _ -> SelfTest.kill(this@MainActivity) }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        })
+
         banner = TextView(this).apply {
             setPadding(24, 24, 24, 24)
             textSize = 20f
@@ -258,7 +322,7 @@ class MainActivity : Activity() {
         // keeping the service itself unexported.
         if (intent?.getBooleanExtra("autostart", false) == true && !BridgeService.isRunning) {
             save()
-            if (cfg.host.isNotBlank()) BridgeService.start(this)
+            if (cfg.host.isNotBlank()) BridgeService.start(this, "app (autostart)")
             ui.postDelayed({ refresh() }, 800)
         }
         handleAttention(intent)
@@ -291,7 +355,7 @@ class MainActivity : Activity() {
                 EventLog.clockOf(beat) + " (" + EventLog.ago(beat) + ")")
         }
         EventLog.add("restarting bridge after unexpected death")
-        BridgeService.start(this)
+        BridgeService.start(this, "app (after unexpected stop)")
     }
 
     private fun label(text: String) = TextView(this).apply {
@@ -442,6 +506,17 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun openStatusChannelSettings() {
+        runCatching {
+            startActivity(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                .putExtra(Settings.EXTRA_CHANNEL_ID, BridgeService.CHANNEL_ID))
+        }.onFailure {
+            startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+        }
+    }
+
     private fun requestBatteryExemption() {
         val pm = getSystemService(PowerManager::class.java)
         if (pm.isIgnoringBatteryOptimizations(packageName)) { toast("Already exempt"); return }
@@ -488,6 +563,8 @@ class MainActivity : Activity() {
                 append("\ntailnet   : ").append(runCatching { Tsbridge.status() }.getOrDefault("?"))
                 val u = runCatching { Tsbridge.loginURL() }.getOrDefault("")
                 if (u.isNotBlank()) append("\n            LOGIN NEEDED - tap Authenticate tailnet")
+                if (running) append("\nhealth    : ").append(BridgeService.healthReason.ifEmpty { "ok" })
+                append("\nkey expiry: ").append(StatusReport.expiryText(cfg.keyExpiry, System.currentTimeMillis()))
             }
             if (running) {
                 append("\nstarted   : ").append(EventLog.clockOf(cfg.startedAt))

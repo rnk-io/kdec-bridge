@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.5
+
+A robustness release. The bridge now notices a computer that went away, repairs a tailnet node that stopped working, and can run without a visible notification.
+
+### Added
+
+- **Keepalive on the link to the computer.** A computer that sleeps, loses power or drops off its network without closing the link is detected after about a minute. KDE Connect then reconnects as soon as the computer is back, instead of waiting for TCP to time out after about two hours.
+- **Health check of the tailnet node.** The bridge checks that its node is running and receiving from its relay. A node that fails for 3 minutes is restarted inside the app, at most every 10 minutes. The node keeps its identity and needs no login. The status shows the result in a new `health` line.
+- **Key expiry warning.** The status shows when the node's tailnet key expires. A notification appears 14 days and 3 days before, and when it has expired.
+- **Quick Settings tiles.** **KDEC Bridge** starts and stops the bridge; **TCP ADB** turns TCP ADB on and off. Long-press opens the app.
+- **Hide status notification.** A button opens the **Bridge status** notification setting. With it off, the bridge keeps running and the tiles replace the notification's **Stop** button.
+- **Status page.** An optional, read-only page on tailnet port 1765 shows the bridge's state and the last 100 event log lines to the computer, and only to the computer. Off by default.
+- **Pause log.** When the bridge ran much later than expected, the event log says for how long, and whether the phone was asleep or the app was paused.
+- **Self-test.** Buttons simulate a network change, a node restart and a process kill, and log the time to recovery.
+- The event log names what started the service: the app, a tile, a reboot, an app update, the watchdog or Android.
+
+### Changed
+
+- Debug builds also include an x86_64 library, so that they run on emulators. Release builds are unchanged and contain arm64 only.
+- The Go library builds and tests on a desktop. Tests run against an in-process test tailnet.
+
+### Updating
+
+Install over the existing app; settings are kept. To use the tiles, add them in the Quick Settings editor.
+
 ## 0.4
 
 A reliability release. It addresses connections that did not come back by themselves after a network change, a restart or a long idle period.

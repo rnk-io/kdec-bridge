@@ -1,6 +1,6 @@
 # Building
 
-The app has two parts: the Android app in Kotlin (`app/`), and a Go library (`tsbridge/`) that gomobile compiles into an Android archive, `app/libs/tsbridge.aar`. Build the library first, then the app.
+The app has two parts: the Android app in Kotlin (`app/`), and a Go library (`tsbridge/`) that gomobile compiles into Android archives in `app/libs/`. Build the library first, then the app.
 
 ```mermaid
 flowchart LR
@@ -46,9 +46,16 @@ gomobile init
 ## Build
 
 ```bash
-./tools/build-aar.sh      # builds app/libs/tsbridge.aar
+./tools/build-aar.sh      # builds app/libs/tsbridge.aar and app/libs/tsbridge-dev.aar
 gradle assembleDebug      # builds app/build/outputs/apk/debug/app-debug.apk
 ```
+
+| Library | ABIs | Used by |
+|---|---|---|
+| `tsbridge.aar` | `arm64-v8a` | Release builds, for phones |
+| `tsbridge-dev.aar` | `arm64-v8a`, `x86_64` | Debug builds, which also run on x86_64 emulators |
+
+`./tools/build-aar.sh release` or `./tools/build-aar.sh dev` builds only one of them.
 
 Install on a connected phone:
 
@@ -69,7 +76,7 @@ unzip -p app/libs/tsbridge.aar jni/arm64-v8a/libgojni.so > /tmp/libgojni.so
 readelf -lW /tmp/libgojni.so | grep LOAD    # alignment column should read 0x4000
 ```
 
-**ABI.** The library is built for `arm64-v8a` only, and `app/build.gradle.kts` restricts the APK to the same ABI.
+**ABI.** Release builds contain `arm64-v8a` only. Debug builds add `x86_64`, so that they run on an emulator; `app/build.gradle.kts` sets the ABIs per build type.
 
 ## Release builds
 
@@ -90,6 +97,13 @@ apksigner verify --print-certs kdec-bridge-vX.Y.apk
 `apksigner` is in the Android SDK's `build-tools/<version>/` directory. Increase `versionCode` and `versionName` in `app/build.gradle.kts` for each release.
 
 ## Testing
+
+```bash
+(cd tsbridge && go test ./...)   # Go library, against an in-process test tailnet
+gradle testDebugUnitTest         # Kotlin unit tests (health, key expiry and pause rules)
+```
+
+On a device or emulator, the **Self-test** buttons exercise the recovery paths and log the results.
 
 The service is not exported. To start the bridge without using the UI, launch the activity with the `autostart` extra:
 

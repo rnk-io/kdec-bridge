@@ -18,7 +18,7 @@ object EventLog {
     @Volatile private var file: File? = null
 
     data class Entry(val at: Long, val msg: String) {
-        fun stamp(): String = clock.format(Date(at))
+        fun stamp(): String = clockOf(at)
     }
 
     fun init(ctx: Context) {
@@ -72,5 +72,10 @@ object EventLog {
     }
 
     fun clockOf(millis: Long): String =
-        if (millis <= 0) "-" else clock.format(Date(millis))
+        if (millis <= 0) "-" else synchronized(clock) { clock.format(Date(millis)) }
+
+    private val day = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+
+    /** "2027-03-05" */
+    fun dateOf(millis: Long): String = if (millis <= 0) "-" else synchronized(day) { day.format(Date(millis)) }
 }

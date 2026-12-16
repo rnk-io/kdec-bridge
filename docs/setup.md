@@ -97,9 +97,14 @@ Once the exemption is granted, the status shows `battery : exempt`.
 
 Android requires a foreground service to show a notification and does not let apps make it silent. To hide it, turn off its category and leave the others on:
 
-**Settings → Apps → KDEC Bridge → Notifications → Bridge status → Off**
+1. In KDEC Bridge, tap **Hide status notification**. This opens the **Bridge status** setting.
+2. Turn it off.
 
-The service keeps running without a status bar icon. Keep the **Action needed** category on: the app uses it to tell you when something needs your attention, such as an ADB key that has to be allowed again. Turning off all of the app's notifications hides those as well.
+The same setting is under **Settings → Apps → KDEC Bridge → Notifications → Bridge status**.
+
+The service keeps running without a status bar icon and is listed under **Active apps** at the bottom of Quick Settings. Keep the **Action needed** category on: the app uses it to tell you when something needs your attention, such as an ADB key that has to be allowed again. Turning off all of the app's notifications hides those as well.
+
+To start and stop the bridge without the notification's **Stop** button, add the **KDEC Bridge** and **TCP ADB** tiles in the Quick Settings editor.
 
 ## KDE Connect
 
@@ -212,7 +217,10 @@ adb shell run-as dev.kdecbridge cat files/events.log
 | Works, then stops overnight | The battery optimization exemption has not been granted |
 | Banner shows `■ KILLED BY SYSTEM` | Android or a task killer stopped the service. The event log records when it was last running. The watchdog restarts the bridge within about 15 minutes of the phone being awake, if the battery optimization exemption has been granted |
 | Unreachable for a while after changing networks | Update to version 0.4 or later, which reports network changes to the tailnet node |
-| The bridge starts again after being stopped from Android's settings | Only **Stop bridge** in the app, or **Stop** on the notification, stops it for good |
+| The bridge starts again after being stopped from Android's settings | Only **Stop bridge** in the app, **Stop** on the notification or the **KDEC Bridge** tile stops it for good |
+| `tailnet: unhealthy - …` keeps repeating | The tailnet node cannot reach Tailscale's relays. Check that the phone has internet access. After 3 minutes the bridge restarts the node by itself |
+| Notification **Tailnet key expires soon** | In the Tailscale admin console, open the device's menu and choose **Disable key expiry**. After the key has expired, tap **Authenticate tailnet** instead |
+| Not sure whether recovery works on this phone | Run the tests under **Self-test** with KDE Connect connected, and check the event log for `PASS` |
 
 ### KDE Connect
 
@@ -220,6 +228,7 @@ adb shell run-as dev.kdecbridge cat files/events.log
 |---|---|
 | `dial … connection refused` | The tailnet connection works, but `kdeconnectd` is not running on the computer |
 | `dial … no such host` keeps repeating | The address is wrong, or the computer is offline |
+| KDE Connect does not reconnect after the computer slept or lost its network | Update to version 0.5 or later. It closes a link to a computer that stopped answering within about a minute, so KDE Connect reconnects when the computer is back |
 | Connects, but KDE Connect does not pair | The stored identity does not match this computer. Tap **Forget learned identity** and restart the bridge |
 
 ### ADB for scrcpy

@@ -9,6 +9,8 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED &&
             intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
-        if (Config(context).enabled) BridgeService.start(context)
+        if (!Config(context).enabled) return
+        val source = if (intent.action == Intent.ACTION_BOOT_COMPLETED) "boot" else "app update"
+        BridgeService.start(context, source)
     }
 }

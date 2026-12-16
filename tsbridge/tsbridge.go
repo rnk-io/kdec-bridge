@@ -27,6 +27,10 @@ import (
 	"tailscale.com/tsnet"
 )
 
+// testControlURL points the node at a test coordination server. Empty in the
+// app, which uses Tailscale's.
+var testControlURL string
+
 // Logger receives status messages for the app's event log.
 type Logger interface{ Log(msg string) }
 
@@ -156,6 +160,7 @@ func Start(stateDir, authKey, hostname, target string,
 	cbMu.Unlock()
 	stopping.Store(false)
 	controlPort.Store(0)
+	statusTarget.Store(target)
 
 	// logpolicy panics ("no safe place found to store log state") when none of
 	// its candidate directories is writable, which is the case on Android.
@@ -184,7 +189,9 @@ func Start(stateDir, authKey, hostname, target string,
 			}
 			logf("%s", m)
 		},
-		Logf: func(format string, a ...any) {},
+		Logf:       func(format string, a ...any) {},
+		ControlURL: testControlURL,
+		Ephemeral:  testControlURL != "",
 	}
 	if err := s.Start(); err != nil {
 		mu.Unlock()
@@ -255,6 +262,11 @@ func Start(stateDir, authKey, hostname, target string,
 			logf("adb: tailnet :%d not available - %v", p, err)
 		}
 	}
+	if statusWant.Load() {
+		if err := openStatusLocked(s); err != nil {
+			logf("status page: tailnet :%d not available - %v", StatusPagePort, err)
+		}
+	}
 	return nil
 }
 
@@ -266,7 +278,7 @@ func Start(stateDir, authKey, hostname, target string,
 // can stay unreachable for that long after the phone changes networks.
 func NetworkChanged(ifName string) {
 	defer func() { recover() }()
-	netmon.UpdateLastKnownDefaultRouteInterface(ifName)
+	setDefaultRouteInterface(ifName)
 	mu.Lock()
 	s := srv
 	mu.Unlock()
@@ -326,6 +338,9 @@ func forwardOne(s *tsnet.Server, localPort int, target string, remotePort int, i
 				}
 				resetRepeat("dial:" + dst)
 				if isControl {
+					if err := setKeepAlive(up); err != nil {
+						logfLimited("keepalive", "control link keepalive not set: %v", err)
+					}
 					if ctrlAlive.Add(1) == 1 {
 						notifyLink(true)
 					}
@@ -546,6 +561,7 @@ func Stop() {
 	upCancel = nil
 	ready = false
 	closeAdbLocked()
+	closeStatusLocked()
 	mu.Unlock()
 
 	if cancel != nil {

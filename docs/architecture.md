@@ -9,6 +9,7 @@ This document describes how KDEC Bridge carries KDE Connect and ADB between an A
   - [Computer identity](#computer-identity)
   - [File transfer](#file-transfer)
   - [Link monitoring](#link-monitoring)
+  - [Computers that stop answering](#computers-that-stop-answering)
   - [Network changes](#network-changes)
 - [ADB for scrcpy](#adb-for-scrcpy)
   - [Opening port 5555](#opening-port-5555)
@@ -18,7 +19,14 @@ This document describes how KDEC Bridge carries KDE Connect and ADB between an A
   - [Closing port 5555](#closing-port-5555)
   - [Trusting the app's key](#trusting-the-apps-key)
   - [Pairing](#pairing)
+- [Tailnet node](#tailnet-node)
+  - [Health check](#health-check)
+  - [Key expiry](#key-expiry)
 - [Service lifecycle](#service-lifecycle)
+  - [Pauses](#pauses)
+  - [Quick Settings tiles](#quick-settings-tiles)
+  - [Self-test](#self-test)
+- [Status page](#status-page)
 - [Network exposure](#network-exposure)
 - [Go library](#go-library)
 
@@ -46,12 +54,16 @@ socket = SocketFactory.getDefault().createSocket(address, tcpPort);
 
 | Component | Language | Service | Responsibility |
 |---|---|---|---|
-| `BridgeService` | Kotlin | Both | Foreground service. Starts the transport, runs the injection loop, tracks link state, records heartbeats, and tells `AdbKeeper` when to check port 5555 |
-| `tsbridge` | Go (gomobile) | Both | tsnet node, loopback and tailnet listeners, identity discovery over the tailnet, and the ADB client |
+| `BridgeService` | Kotlin | Both | Foreground service. Starts the transport, runs the injection loop, tracks link state, records heartbeats, checks the tailnet node's health and key expiry, and tells `AdbKeeper` when to check port 5555 |
+| `tsbridge` | Go (gomobile) | Both | tsnet node, loopback and tailnet listeners, link keepalive, node health, the status page server, identity discovery over the tailnet, and the ADB client |
 | `MainActivity` | Kotlin | Both | Settings, controls, status and event log |
 | `EventLog` | Kotlin | Both | Timestamped log file that survives the process being killed |
 | `Watchdog` | Kotlin | Both | Repeating alarm that restarts the bridge if Android ended it |
 | `Attention` | Kotlin | Both | Notifications for problems that only the user can fix |
+| `Policies` | Kotlin | Both | Rules for restarting an unhealthy node, warning about key expiry and detecting pauses. No Android dependencies; unit-tested |
+| `StatusReport` | Kotlin | Both | Content of the status page |
+| `SelfTest` | Kotlin | Both | Runs a recovery path on demand and logs the result |
+| `Tiles` | Kotlin | Both | Quick Settings tiles for the bridge and TCP ADB |
 | `Injector` | Kotlin | KDE Connect | Sends identity packets to KDE Connect's UDP port on loopback |
 | `IdentityDiscovery` | Kotlin | KDE Connect | Learns the computer's identity. Runs in Kotlin in direct mode and calls into Go in tsnet mode |
 | `PortProxy`, `DirectTcpTransport` | Kotlin | KDE Connect | Loopback TCP forwarding in direct mode |
@@ -175,6 +187,22 @@ flowchart TD
 Link changes are reported by `PortProxy` in direct mode and by the Go `LinkWatcher` in tsnet mode. Only established upstream connections count as a live link, so a failing connection attempt never looks like a working one. A forwarded connection is torn down as soon as either side closes it; KDE Connect does not use TCP half-close, and waiting for both directions would keep a dead link open until TCP timed out. As a result, a computer going offline is detected within a second.
 
 A `ConnectivityManager` network callback wakes the loop when the phone changes networks.
+
+### Computers that stop answering
+
+A computer that sleeps, loses power or drops off its network does not close its connections. Without further measures, the bridge would keep such a link open for about two hours, netstack's default before TCP gives up. KDE Connect on the phone would see a live link and not reconnect, so the computer would stay disconnected after it came back.
+
+The control connection to the computer therefore uses TCP keepalive:
+
+| Setting | Value |
+|---|---|
+| Idle time before the first probe | 30 s |
+| Interval between unanswered probes | 10 s |
+| Unanswered probes before the connection is closed | 3 |
+
+A computer that stops answering is detected after about a minute. The bridge closes the link, the injection loop resumes, and KDE Connect reconnects as soon as the computer answers again. An idle link that is still alive costs one small probe every 30 seconds.
+
+tsnet returns a gvisor `gonet.TCPConn`, which does not expose its endpoint, so the library reads the endpoint from the connection to set the options. If this fails, for example after a library update, the link works without keepalive and the event log says so. A Go test checks it against a computer that disappears without closing the connection.
 
 ### Network changes
 
@@ -317,6 +345,34 @@ Each message is prefixed by a 6-byte header: version (1), type (0 for SPAKE2, 1 
 
 The app's key is a 2048-bit RSA key, created on first use and stored in the app's private storage (`files/adb/adbkey`), which is excluded from backups. Its name, shown on the prompt and under **Paired devices** in Wireless debugging, is `kdec-bridge@android`.
 
+## Tailnet node
+
+### Health check
+
+The node can keep running without reaching the tailnet, for example when its relay connection has stalled after a long time in Doze. On every pass of the injection loop, at most every 120 seconds while connected, the service checks it:
+
+1. The node's state is `Running`. The query times out after 5 seconds, which also catches a node that no longer responds.
+2. The node has a home relay (DERP) region.
+3. Data was received from that relay in the last 3 minutes. Relay servers send a keepalive frame every minute.
+
+```mermaid
+flowchart LR
+    check["Health check"] --> ok{"Healthy?"}
+    ok -- "Yes" --> reset["Reset failure count"]
+    ok -- "No" --> count["Count failure"]
+    count --> due{"≥ 3 failures<br/>over ≥ 3 min,<br/>last restart ≥ 10 min ago?"}
+    due -- "Yes" --> restart["Restart the node<br/>in the app"]
+    due -- "No" --> wait["Wait for next pass"]
+```
+
+A restart stops the node and starts it again from its state on disk, so it comes back as the same device without a login. Listeners, including the ADB and status page listeners, are opened again. The KDE Connect link drops and reconnects through injection.
+
+A single failed check is normal in the first seconds after start-up, while the relay connection is set up. The event log and the status therefore report a problem from the second failed check in a row.
+
+### Key expiry
+
+Tailscale node keys expire, after 180 days by default, unless key expiry is disabled for the device. An expired node goes offline until it is authenticated again. The service reads the expiry date when the node starts and every 6 hours after that, and shows it in the status. A notification appears 14 days before expiry, again 3 days before, and once the key has expired. Each warning appears once per expiry date; a new key starts the sequence again.
+
 ## Service lifecycle
 
 ```mermaid
@@ -341,6 +397,39 @@ stateDiagram-v2
 - If tsnet fails to start, for example at boot before the network is available, the start is retried with exponential backoff from 5 to 60 seconds.
 - Stopping tsnet closes sockets and can abort a pending login, so it runs off the main thread; a following start waits for it to finish.
 - When the node asks for a login, at first start or after its key has expired, the app shows a notification.
+- The event log records what started the service: the app, a tile, a reboot, an app update, the watchdog, or Android restarting the sticky service after its process ended.
+
+### Pauses
+
+Android can stop the bridge's threads without stopping the service: in deep sleep the CPU stops, and an app's process can be paused while the phone is awake. The injection loop compares the time since its last pass with the wait it asked for. If a pass comes more than 3 minutes late, it logs the pause and splits it using two clocks: `elapsedRealtime` counts deep sleep and `uptimeMillis` does not.
+
+```
+loop paused 2h14m (phone asleep 2h10m)
+loop paused 30m00s (phone asleep 0s, app paused while awake 29m50s)
+```
+
+### Quick Settings tiles
+
+`BridgeTileService` starts and stops the bridge, and `AdbTileService` turns TCP ADB on and off. Android allows a foreground service to be started from a tile tap. The ADB tile opens the app instead when the app's ADB key has not been allowed yet. Both tiles are redrawn when the service starts or stops and when TCP ADB is turned on or off. Long-pressing a tile opens the app.
+
+### Self-test
+
+| Test | What it does | Passes when |
+|---|---|---|
+| Network change | Reports a network change to the node, as the network callbacks do | The node is healthy, and KDE Connect is linked again if it was before |
+| Tailnet restart | Restarts the node, as the health check does | Same |
+| Kill | Stores the time, then ends the app's process without a stop request | The service runs again. The next start logs the time to recovery and what started it |
+
+The first two tests check every 500 ms and fail after 2 minutes. They need the bridge to be running.
+
+## Status page
+
+The status page is an HTTP server on tailnet port 1765, opened by the Go library while the option is on. It follows the same pattern as the ADB listener: it can be turned on before the node is up and opens with the node.
+
+- **Access.** Each request's source address is compared with the tailnet addresses of the bridge's target, looked up in the node's peer list by IP address, MagicDNS name or host name, and cached for 30 seconds. Other devices get `403 Forbidden`.
+- **Methods.** `GET` and `HEAD` only. Other methods get `405`.
+- **Paths.** `/` returns text, `/json` returns the same fields as JSON with the log as an array.
+- **Content.** Supplied by the app through the `StatusProvider` interface: version, link, mode, target, node state, health, key expiry, ADB state, start time, heartbeat, battery exemption, and the last 100 event log lines.
 
 ## Network exposure
 
@@ -351,6 +440,7 @@ stateDiagram-v2
 | 1725–1738 | Tailnet | The computer, connecting back during identity discovery | During discovery |
 | 5555 (bridge) | Tailnet | Tailnet peers: `adb` and scrcpy | While TCP ADB is on |
 | 5555 (adbd) | All interfaces | Any network the phone is on | While TCP ADB is on |
+| 1765 | Tailnet | The configured computer only | While the status page is on |
 
 In direct mode, all KDE Connect listeners are on loopback, and the bridge opens no tailnet listeners.
 

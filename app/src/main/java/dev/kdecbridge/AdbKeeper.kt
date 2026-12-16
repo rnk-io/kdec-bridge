@@ -140,6 +140,7 @@ object AdbKeeper {
         wakeFailures = 0
         applyForward(cfg)
         BridgeService.log("adb: TCP ADB turned on in the app")
+        Tiles.refresh(app)
         worker.execute { arm(app, "turned on in the app", manual = true) }
     }
 
@@ -195,6 +196,7 @@ object AdbKeeper {
         cfg.adbTcp = false
         applyForward(cfg)
         BridgeService.log("adb: TCP ADB turned off in the app")
+        Tiles.refresh(app)
         worker.execute { disarm(app) }
     }
 

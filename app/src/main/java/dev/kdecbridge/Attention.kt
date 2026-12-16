@@ -18,6 +18,8 @@ object Attention {
     const val ADB = 3
     /** The bridge or its tailnet node needs the user. Tapping opens the app. */
     const val BRIDGE = 4
+    /** The tailnet node's key expires soon. Tapping opens the app. */
+    const val EXPIRY = 5
 
     /** Intent extra that tells [MainActivity] what the notification was about. */
     const val EXTRA_ACTION = "attention"

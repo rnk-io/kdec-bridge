@@ -51,14 +51,18 @@ KDEC Bridge removes the conflict. It runs a Tailscale node inside the app, in us
 - **No root.** Works with the stock KDE Connect app and Android's own ADB daemon.
 - **Low battery use.** Event-driven, with no polling. Nothing keeps the phone awake or wakes it while idle.
 - **Follows the network.** Reports every network change to the tailnet node, which then looks for its new endpoints at once. Without the report, the node notices a change only at its next 10-minute check.
-- **Recovers on its own.** Restarts after a reboot or an app update, and a watchdog restarts it if Android ends it.
-- **Tells you when it needs you.** A notification appears when only you can fix a problem, such as a tailnet login or an ADB key that has to be allowed again.
+- **Recovers on its own.** Restarts after a reboot or an app update, and a watchdog restarts it if Android ends it. A tailnet node that stops working is restarted inside the app.
+- **Tells you when it needs you.** A notification appears when only you can fix a problem, such as a tailnet login, an ADB key that has to be allowed again, or a tailnet key that is about to expire.
+- **Runs without a visible notification.** The status notification can be turned off; the bridge keeps running. Quick Settings tiles start and stop it.
+- **Shows its state on the computer.** An optional read-only status page on the tailnet reports the link, the tailnet node and the event log to the computer.
+- **Tests its own recovery.** A self-test simulates a network change, a node restart and a process kill, and logs how long the bridge took to recover.
 
 ### KDE Connect
 
 - **Works with the stock app.** No fork and no changes to the KDE Connect app.
 - **Automatic identity setup.** Learns the computer's KDE Connect identity from the computer itself. Several computers can be used.
 - **All plugins, including file transfer** in both directions.
+- **Notices a computer that went away.** A computer that sleeps or loses its connection without closing the link is detected within about a minute, so KDE Connect reconnects as soon as the computer is back.
 
 ### ADB for scrcpy
 
@@ -209,6 +213,11 @@ All settings are on the app's main screen, in the order listed.
 | Forget learned identity | Deletes the stored identity for the current address. Use this when the computer's KDE Connect identity has changed, for example after a reinstall |
 | Inject once (test) | Sends a single identity packet to KDE Connect, for diagnostics |
 | Exempt from battery optimization | Opens the system dialog. Required for reliable background operation |
+| Hide status notification | Opens the setting of the **Bridge status** notification, where it can be turned off. See [Running without the notification](#running-without-the-notification) |
+
+| Option | Description | Default |
+|---|---|---|
+| Status page for the computer | Serves a read-only status page on tailnet port 1765 to the computer set as the address. tsnet mode only. See [Status page](#status-page) | Unchecked |
 
 **ADB for scrcpy**
 
@@ -220,6 +229,16 @@ All settings are on the app's main screen, in the order listed.
 | Option | Description | Default |
 |---|---|---|
 | Keep ADB authorizations while TCP ADB is on | Turns off Android's ADB authorization timeout, which removes keys that have not connected for seven days. Applies to all authorizations on the phone. The previous setting is put back when this is unticked or TCP ADB is turned off | Checked |
+
+**Self-test**
+
+| Button | Action |
+|---|---|
+| Simulate network change | Reports a network change to the tailnet node, as when the phone moves between Wi-Fi and mobile data |
+| Restart tailnet node | Restarts the tailnet node inside the app, as the health check does |
+| Simulate kill | Ends the app's process without a stop request, as Android does under memory pressure. Android starts the bridge again |
+
+Each test writes its result to the event log: `PASS` with the time to recovery, or `FAIL` after 2 minutes.
 
 ## Status and diagnostics
 
@@ -260,6 +279,8 @@ stateDiagram-v2
 | `listen` | Loopback port that KDE Connect connects to. If 1717 is taken, the service uses the next free port up to 1738 and advertises that one |
 | `identity` | Identity in use, marked `[learned]` or `[not learned]`. Until an identity is learned, a placeholder is shown that cannot pair |
 | `tailnet` | tsnet node state. Shows `LOGIN NEEDED` while authentication is pending |
+| `health` | `ok`, or why the tailnet node is not working, for example `home relay not connected`. Shown while the bridge runs in tsnet mode |
+| `key expiry` | When the tailnet node's key expires, and the days left |
 | `started` | When the service started |
 | `last beat` | Last heartbeat. After an unexpected stop, this is when the service was last running |
 | `battery` | `exempt`, or a warning that Doze may stop the service |
@@ -278,6 +299,59 @@ Besides the status notification, the app has an **Action needed** category for p
 | Allow Wireless debugging on this Wi-Fi | Port 5555 is closed, and Android has not been told to allow Wireless debugging on this network. Tapping retries; tick **Always allow on this network** |
 | Tailscale sign-in needed | The tailnet node has to be signed in, at first start or after its key expired. Tap **Authenticate tailnet** |
 | KDEC Bridge stopped | Android ended the bridge and did not let the watchdog restart it. Opening the app restarts it |
+| Tailnet key expires soon | The tailnet node's key expires within 14 days, then within 3 days, or has expired. Disable key expiry for the device in the Tailscale admin console, or re-authenticate after it expires |
+
+### Running without the notification
+
+Android shows a notification for every foreground service, and the bridge must be one to keep running. The notification can still be hidden:
+
+1. Tap **Hide status notification** in the app.
+2. Turn off the **Bridge status** category.
+
+The bridge keeps running and is listed under **Active apps** at the bottom of Quick Settings. **Action needed** notifications are a separate category and still appear. Turning off all of the app's notifications also hides those, so turn off only **Bridge status**.
+
+With the notification hidden, use the Quick Settings tiles in place of its **Stop** button.
+
+### Quick Settings tiles
+
+Add the tiles from the Quick Settings editor.
+
+| Tile | Tap | Shows |
+|---|---|---|
+| KDEC Bridge | Starts or stops the bridge | `Connected`, `Connecting` or `Off` |
+| TCP ADB | Turns TCP ADB on or off. Opens the app when the app's ADB key must be allowed first | `Port 5555` or `Off` |
+
+Long-pressing either tile opens the app.
+
+### Status page
+
+With **Status page for the computer** checked, the bridge serves a read-only page on tailnet port 1765. Only the computer set as the address can open it; other tailnet devices get `403 Forbidden`.
+
+```bash
+curl http://kdec-bridge.your-tailnet.ts.net:1765/        # text
+curl http://kdec-bridge.your-tailnet.ts.net:1765/json    # JSON
+```
+
+```
+KDEC Bridge
+
+version    : 0.5
+bridge     : connected
+mode       : tsnet
+target     : computer-name.your-tailnet.ts.net
+tailnet    : up as kdec-bridge
+health     : ok
+key expiry : 2027-06-14 (180 days)
+adb        : on - :5555 open, forwarded from the tailnet
+started    : 12-16 15:43:31
+last beat  : 12-16 15:45:31 (just now)
+battery    : exempt
+
+Event log (newest last)
+…
+```
+
+The page shows the same fields as the status details and the last 100 event log lines. It accepts only `GET` and `HEAD` and changes nothing on the phone.
 
 ### Event log
 
@@ -291,7 +365,7 @@ adb logcat -s KdecBridge
 
 | Message | Meaning |
 |---|---|
-| `service started (mode=…, target=…)` | The service started |
+| `service started by <source> (mode=…, target=…)` | The service started. The source is `app`, `tile`, `boot`, `app update`, `watchdog` or `Android (sticky restart)` |
 | `tailnet up as <name>` | The tsnet node is authenticated and online |
 | `forward :1717->1716 + payload :1739-1743` | Loopback listeners are ready |
 | `reverse tailnet :1744-1764 -> loopback` | Tailnet listeners for transfers started by the phone are ready |
@@ -300,6 +374,14 @@ adb logcat -s KdecBridge
 | `dial … failed: connection refused` | The computer is reachable, but `kdeconnectd` is not running. While an attempt keeps failing the same way, the line is repeated only every 10 minutes |
 | `dial … failed: no such host` | MagicDNS does not resolve yet. Expected for a few seconds after start-up |
 | `network changed - re-checking link` | The phone switched networks. The tailnet node is told, and the link is checked immediately |
+| `tailnet: unhealthy - <reason>` / `tailnet: healthy again` | The tailnet node failed two health checks in a row, or recovered |
+| `tailnet: restarting node - <reason>` | The node was restarted inside the app, by the health check or the self-test. It keeps its identity and needs no login |
+| `tailnet: key expiry <date> (N days)` | The node's key expiry, logged when it is first read or changes |
+| `loop paused 2h14m (phone asleep 2h10m)` | The bridge did not run for much longer than expected. `phone asleep` is deep sleep. `app paused while awake` means Android paused the app's process |
+| `control link keepalive not set: …` | Keepalive could not be turned on for the link to the computer. The link works, but a vanished computer is noticed later |
+| `status page: tailnet :1765 open` / `closed` | The status page was turned on or off |
+| `status page: refused <address> …` | A tailnet device other than the computer tried to open the status page |
+| `self-test: <test> - PASS, …` / `FAIL, …` | Result of a self-test, with the time to recovery |
 | `app swiped out of recents` | The app was swiped away. The service keeps running |
 | `SERVICE DESTROYED while running` | The service was stopped without a request |
 | `identity: learned from <name>` | Discovery succeeded and the identity was stored for this address |
@@ -361,6 +443,7 @@ With a full-tunnel VPN active, a direct path may not be found; traffic then goes
 | 1739–1743 | KDE Connect | Loopback | File transfers started by the computer |
 | 1744–1764 | KDE Connect | Tailnet | File transfers started by the phone |
 | 5555 | ADB | Tailnet | Forwarded to adbd on loopback. Only while TCP ADB is on |
+| 1765 | Status page | Tailnet | Read-only status page for the computer. Only while the option is checked |
 
 The file transfer range is split by direction. Holding 1739–1743 on loopback moves KDE Connect's own transfer server on the phone to port 1744 or higher, where the tailnet listeners accept the computer's connections. In direct mode, the bridge forwards the full range 1739–1764 from loopback. See [docs/architecture.md](docs/architecture.md#file-transfer).
 
@@ -385,6 +468,8 @@ Two things run outside that steady state:
 
 The bridge does not poll while connected. Its injection loop sleeps until a link opens or closes, the network changes, or a 120-second safety timeout expires; the timeout also serves as the heartbeat. While disconnected, it retries at the reconnect interval. Intervals below 2 seconds have no benefit, because KDE Connect accepts at most one connection per second from an address.
 
+Keepalive on the link to the computer sends one small probe after the link has been idle for 30 seconds, and again every 30 seconds while it stays idle. The health check and the key expiry check read the node's local state and send nothing.
+
 TCP ADB adds almost no background work. Its checks run when the network or the USB debugging setting changes and when the phone is unlocked, and otherwise at most every 10 minutes, as a single loopback connection while the port is open. Every 12 hours that connection also authenticates with the app's key.
 
 A computer whose `adb` is still connected to the phone retries several times a second when it cannot reach port 5555. If the bridge cannot open the port, it starts a new attempt for such connections after 1 minute at first and at most every 30 minutes. Run `adb disconnect` on the computer when you no longer need the connection.
@@ -396,6 +481,7 @@ A computer whose `adb` is still connected to the phone retries several times a s
 - **Credentials.** The auth key is removed from the app's settings once the node has registered. The node's keys are kept in the app's private storage.
 - **Backups.** App data is excluded from Android cloud backups and device-to-device transfers, so node keys, learned identities and the ADB key stay on the phone.
 - **Exposure.** In tsnet mode, the bridge listens on no public interface. Loopback listeners accept connections only from the phone itself, and tailnet listeners only from the tailnet.
+- **Status page.** Off by default. When on, it answers only the computer set as the address and shows the bridge's state and recent event log, which includes addresses and device names. It cannot change anything.
 - **TCP ADB.** While TCP ADB is on, adbd accepts connections on port 5555 on every network the phone is connected to, not only through the tailnet. Each computer still has to be allowed on the phone. Classic ADB over TCP is authenticated but not encrypted; through the tailnet, WireGuard encrypts it. If the tailnet is shared, restrict port 5555 on the phone to your computer with a Tailscale access rule. Tap **Turn off TCP ADB** when it is not needed.
 - **ADB key.** The app creates its own ADB key on the phone and keeps it in private storage. It uses the key only to connect to adbd on the phone itself: to open and close port 5555, and every 12 hours to check that the key is still trusted. The `WRITE_SECURE_SETTINGS` permission is granted to the app over ADB once its key is trusted. It is used only to switch Wireless debugging on and off and to set the ADB authorization timeout.
 - **ADB authorization timeout.** While TCP ADB is on and **Keep ADB authorizations** is ticked, the app turns off Android's timeout that removes authorizations after seven days without a connection. Authorizations for computers you no longer use then stay until you revoke them in Developer options. Untick the option to keep Android's timeout; the bridge then cannot open the port by itself once its key has been removed.
@@ -406,16 +492,23 @@ A computer whose `adb` is still connected to the phone retries several times a s
 - Not available on app stores. The APK from GitHub Releases is installed by sideloading.
 - KDE Connect identity discovery requires a path on which the computer can connect back to the phone, so it does not work through a relay. tsnet and LAN connections are unaffected. In relay setups, the identity is stored once a link has been established.
 - Opening the ADB port automatically needs Android 11 or later and a Wi-Fi network allowed for Wireless debugging. After a restart on mobile data only, port 5555 stays closed until the phone joins such a network.
-- Android requires a visible notification for foreground services. It can be hidden by turning off the app's notifications; see [docs/setup.md](docs/setup.md#6-hide-the-notification-optional).
+- Android requires a notification for foreground services. It can be hidden by turning off its category; see [Running without the notification](#running-without-the-notification).
 
 ## Building
 
 Requirements: JDK 21, Android SDK platform 35, Android NDK 27, Go 1.27 or later, gomobile, and Gradle 8.11.
 
 ```bash
-./tools/build-aar.sh      # builds app/libs/tsbridge.aar from tsbridge/
+./tools/build-aar.sh      # builds the Go library: arm64 for release, arm64 + x86_64 for debug
 gradle assembleDebug      # builds app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Debug builds also run on x86_64 emulators. Tests:
+
+```bash
+(cd tsbridge && go test ./...)   # Go library, against an in-process test tailnet
+gradle testDebugUnitTest         # Kotlin unit tests
 ```
 
 See [docs/building.md](docs/building.md) for toolchain setup and build details.
@@ -433,6 +526,10 @@ app/                         Android app (Kotlin)
     AndroidNetInfo.kt        Supplies network interfaces to tsnet
     Watchdog.kt              Restarts the bridge if Android ends it
     Attention.kt             Notifications for problems only the user can fix
+    Policies.kt              Health restart, key expiry and pause detection rules
+    StatusReport.kt          Content of the status page
+    SelfTest.kt              Self-test of the recovery paths
+    Tiles.kt                 Quick Settings tiles
 
     Injector.kt              KDE Connect: sends identity packets over loopback
     IdentityDiscovery.kt     KDE Connect: learns the computer's identity

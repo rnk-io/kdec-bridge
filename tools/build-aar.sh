@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Builds app/libs/tsbridge.aar from tsbridge/ with gomobile.
+# Builds the Go library from tsbridge/ with gomobile:
+#   app/libs/tsbridge.aar      arm64, used by release builds (phones)
+#   app/libs/tsbridge-dev.aar  arm64 + x86_64, used by debug builds (emulator)
+#
+# Usage: tools/build-aar.sh [release|dev|all]   (default: all)
 #
 # The module is copied to a fixed temporary directory and built there.
 # gomobile records the module's directory in the library's build info, and
@@ -21,13 +25,22 @@ rm -f "$work/tsbridge"/*.aar "$work/tsbridge"/*-sources.jar
 # max-page-size=16384    16 KB ELF alignment, required on 16 KB page devices
 #                        (Android 15+). Check with: readelf -lW libgojni.so
 cd "$work/tsbridge"
-GOFLAGS=-trimpath gomobile bind -trimpath \
-  -target=android/arm64 -androidapi 26 \
-  -ldflags "-s -w -extldflags=-Wl,-z,max-page-size=16384" \
-  -o "$work/tsbridge.aar" .
-
 mkdir -p "$here/app/libs"
-cp "$work/tsbridge.aar" "$here/app/libs/tsbridge.aar"
-rm -rf "$work"
 
-echo "built app/libs/tsbridge.aar"
+bind() { # bind <targets> <output name>
+  GOFLAGS=-trimpath gomobile bind -trimpath \
+    -target="$1" -androidapi 26 \
+    -ldflags "-s -w -extldflags=-Wl,-z,max-page-size=16384" \
+    -o "$work/$2" .
+  cp "$work/$2" "$here/app/libs/$2"
+  echo "built app/libs/$2"
+}
+
+case "${1:-all}" in
+  release) bind android/arm64 tsbridge.aar ;;
+  dev)     bind android/arm64,android/amd64 tsbridge-dev.aar ;;
+  all)     bind android/arm64 tsbridge.aar
+           bind android/arm64,android/amd64 tsbridge-dev.aar ;;
+  *)       echo "usage: $0 [release|dev|all]" >&2; exit 2 ;;
+esac
+rm -rf "$work"

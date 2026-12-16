@@ -15,6 +15,14 @@ tsnet runs WireGuard and a userspace TCP/IP stack in-process. It needs no TUN de
 | `Stop()` | Closes everything and aborts a pending login. Safe to call when nothing is running |
 | `NetworkChanged(ifName)` | Reports a network change, with the default network's interface name. Call on every change; see below |
 | `Status()`, `LoginURL()` | Cached node state and pending login URL. Never block |
+| `Health()` | Why the node is not working, or `""`: node state, home relay, and data from the relay in the last 3 minutes. Blocks for up to 5 seconds |
+| `KeyExpiry()` | The node key's expiry in Unix seconds, or 0 if it does not expire or the node is not running. Blocks for up to 5 seconds |
+
+**Status page**
+
+| Function | Description |
+|---|---|
+| `SetStatusPage(enabled, StatusProvider)` | Opens or closes the read-only status page on tailnet port 1765 (`StatusPagePort`). Only the bridge's target may read it. Can be called before `Start` |
 
 **KDE Connect**
 
@@ -40,6 +48,14 @@ tsnet runs WireGuard and a userspace TCP/IP stack in-process. It needs no TUN de
 
 Build with [`tools/build-aar.sh`](../tools/build-aar.sh) rather than calling `gomobile bind` directly; the script sets the required flags and builds from a fixed path. See [docs/building.md](../docs/building.md).
 
+## Tests
+
+```bash
+go test ./...
+```
+
+The tests run the bridge against Tailscale's in-process coordination server and relay, with a second tsnet node standing in for the computer. They need no network access and no Tailscale account, and cover link keepalive, node health, key expiry and the status page. Android-only calls are behind build tags, so the package builds and tests on a desktop.
+
 ## Listeners
 
 | Ports | Listens on | Forwards to | Carries |
@@ -48,6 +64,9 @@ Build with [`tools/build-aar.sh`](../tools/build-aar.sh) rather than calling `go
 | 1739–1743 | Loopback | Computer, same port | KDE Connect file transfers started by the computer |
 | 1744–1764 | Tailnet | Loopback, same port | KDE Connect file transfers started by the phone |
 | 5555 | Tailnet | Loopback, same port | ADB, to adbd. Only while `SetAdbForward` has set it |
+| 1765 | Tailnet | — (served in the library) | Status page. Only while `SetStatusPage` has turned it on |
+
+The control connection to the computer uses TCP keepalive (30 s idle, 10 s interval, 3 probes), so a computer that stops answering is detected after about a minute. See [docs/architecture.md](../docs/architecture.md#computers-that-stop-answering).
 
 Holding the low payload ports on loopback moves KDE Connect's own payload server on the phone into the high range, where the tailnet listeners accept the computer's connections.
 

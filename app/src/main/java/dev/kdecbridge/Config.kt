@@ -186,6 +186,35 @@ class Config(private val ctx: Context) {
         get() = p.getLong("startedAt", 0L)
         set(v) = p.edit().putLong("startedAt", v).apply()
 
+    // ---- status page, key expiry, self-test ----------------------------------
+
+    /** Serve the read-only status page to the computer on tailnet port 1765. */
+    var statusPage: Boolean
+        get() = p.getBoolean("statusPage", false)
+        set(v) = p.edit().putBoolean("statusPage", v).apply()
+
+    /** When the tailnet node's key expires (ms), or 0 if it does not or is unknown. */
+    var keyExpiry: Long
+        get() = p.getLong("keyExpiry", 0L)
+        set(v) = p.edit().putLong("keyExpiry", v).apply()
+
+    /** Most urgent expiry warning shown so far (KeyExpiryPolicy stage), and
+     *  the expiry date it was shown for. A new key starts over. */
+    var expiryWarnedStage: Int
+        get() = p.getInt("expiryWarnedStage", 0)
+        set(v) = p.edit().putInt("expiryWarnedStage", v).apply()
+
+    var expiryWarnedFor: Long
+        get() = p.getLong("expiryWarnedFor", 0L)
+        set(v) = p.edit().putLong("expiryWarnedFor", v).apply()
+
+    /** When the self-test ended the process, or 0. The next start reports
+     *  how long the bridge took to come back. */
+    var selfTestKillAt: Long
+        get() = p.getLong("selfTestKillAt", 0L)
+        // Written synchronously: the process is ended right after.
+        set(v) { p.edit().putLong("selfTestKillAt", v).commit() }
+
     /** Whether notification permission has been requested. */
     var notifPermAsked: Boolean
         get() = p.getBoolean("notifPermAsked", false)

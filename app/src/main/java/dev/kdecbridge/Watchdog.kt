@@ -53,7 +53,7 @@ class WatchdogReceiver : BroadcastReceiver() {
             EventLog.clockOf(cfg.lastHeartbeat) + ", restarting")
         // Android allows a background start only for apps exempt from
         // battery optimization.
-        runCatching { BridgeService.start(ctx) }.onFailure {
+        runCatching { BridgeService.start(ctx, "watchdog") }.onFailure {
             EventLog.add("watchdog: Android refused the restart - ${it.message}")
             Attention.show(ctx, Attention.BRIDGE, "KDEC Bridge stopped",
                 "Android stopped the bridge. Tap to start it again.")
