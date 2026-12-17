@@ -54,7 +54,7 @@ Build with [`tools/build-aar.sh`](../tools/build-aar.sh) rather than calling `go
 go test ./...
 ```
 
-The tests run the bridge against Tailscale's in-process coordination server and relay, with a second tsnet node standing in for the computer. They need no network access and no Tailscale account, and cover link keepalive, node health, key expiry and the status page. Android-only calls are behind build tags, so the package builds and tests on a desktop.
+The tests run the bridge against Tailscale's in-process coordination server and relay, with a second tsnet node standing in for the computer. They need no network access and no Tailscale account, and cover link keepalive, node health, key expiry and the status page. A fake Wireless debugging adbd checks that a refused ADB key is reported as such. Android-only calls are behind build tags, so the package builds and tests on a desktop.
 
 ## Listeners
 
@@ -75,7 +75,7 @@ Holding the low payload ports on loopback moves KDE Connect's own payload server
 [`adb.go`](adb.go) implements the parts of the ADB protocol the app needs:
 
 - **Pairing** with Wireless debugging: TLS 1.3, SPAKE2, and AES-128-GCM for the exchange of public keys.
-- **Connections** to adbd. On the Wireless debugging port, adbd upgrades the connection to TLS and checks the key in the client certificate. On port 5555, it sends an RSA challenge, which the client signs. If adbd refuses the signature, `AdbAuthorize` offers the public key, and adbd asks the user to allow it.
+- **Connections** to adbd. On the Wireless debugging port, adbd upgrades the connection to TLS and checks the key in the client certificate. With TLS 1.3 a refused certificate shows up as an alert on the first read after the handshake; either way the error wraps "adbd rejected this app's key". On port 5555, it sends an RSA challenge, which the client signs. If adbd refuses the signature, `AdbAuthorize` offers the public key, and adbd asks the user to allow it.
 - **One service stream** per connection, such as `tcpip:5555`, `usb:` or `shell:<command>`.
 
 [`spake2.go`](spake2.go) is a SPAKE2 client over edwards25519, compatible with BoringSSL's implementation, which adbd uses. The key is a 2048-bit RSA key stored in PKCS#8 PEM format in the directory passed as `keyDir`.

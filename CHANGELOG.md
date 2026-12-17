@@ -16,6 +16,10 @@ A robustness release. The bridge now notices a computer that went away, repairs 
 - **Self-test.** Buttons simulate a network change, a node restart and a process kill, and log the time to recovery.
 - The event log names what started the service: the app, a tile, a reboot, an app update, the watchdog or Android.
 
+### Fixed
+
+- **A revoked ADB key went unnoticed on Wireless debugging.** With TLS 1.3, adbd refuses the app's certificate only after the handshake has completed on the app's side, so the refusal arrived as a plain TLS error. The app retried instead of showing the **TCP ADB needs your approval** notification. It now recognizes the refusal, and the **TCP ADB** tile opens the app to allow the key again.
+
 ### Changed
 
 - Debug builds also include an x86_64 library, so that they run on emulators. Release builds are unchanged and contain arm64 only.

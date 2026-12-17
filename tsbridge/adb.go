@@ -33,6 +33,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -407,6 +408,25 @@ const (
 
 var errNotAuthorized = errors.New("adbd rejected this app's key")
 
+// isCertRefusal reports whether err is a TLS alert by which the peer refused
+// the client certificate.
+func isCertRefusal(err error) bool {
+	var ae tls.AlertError
+	if errors.As(err, &ae) {
+		switch ae {
+		case 42, 43, 45, 46, 48, 116: // bad, unsupported, expired, unknown certificate; unknown CA; certificate required
+			return true
+		}
+	}
+	msg := err.Error()
+	for _, s := range []string{"unknown certificate", "bad certificate", "certificate required", "unknown certificate authority"} {
+		if strings.Contains(msg, "remote error: tls: "+s) {
+			return true
+		}
+	}
+	return false
+}
+
 type adbConn struct {
 	c net.Conn
 	r *bufio.Reader
@@ -477,10 +497,16 @@ func adbConnect(host string, port int, k *rsa.PrivateKey, timeout time.Duration,
 	if err := a.send(aCNXN, adbVersion, maxPayload, []byte("host::features=cmd\x00")); err != nil {
 		return fail(err)
 	}
-	signed, offered := false, false
+	signed, offered, upgraded := false, false, false
 	for {
 		m, err := a.recv()
 		if err != nil {
+			// In TLS 1.3 the client's side of the handshake completes before
+			// adbd checks the certificate, so a refused key shows up as an
+			// alert on the first read after the upgrade.
+			if upgraded && isCertRefusal(err) {
+				return fail(fmt.Errorf("%w (%v)", errNotAuthorized, err))
+			}
 			return fail(err)
 		}
 		switch m.cmd {
@@ -502,6 +528,7 @@ func adbConnect(host string, port int, k *rsa.PrivateKey, timeout time.Duration,
 				return fail(fmt.Errorf("%w (%v)", errNotAuthorized, err))
 			}
 			a.c, a.r = tc, bufio.NewReader(tc)
+			upgraded = true
 		case aAUTH:
 			if m.arg0 != authToken {
 				return fail(errNotAuthorized)
